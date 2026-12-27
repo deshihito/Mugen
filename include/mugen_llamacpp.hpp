@@ -1706,30 +1706,14 @@ public:
                 // consume tail on mismatch, verify tail_count <= effective capacity and step it!
                 // Even better: since meta.kv_blob_crc32c & meta_crc32c & next_logical_pos all matched,
                 // only intentional tampering of .mgring could differ; step tail into engine + rebuild!
-                if (!extra_anchor_tokens.empty()) {
-                    uint32_t s0 = 0, s1 = 0;
-                    check_status(
-                        "mugen_pin_anchor_tokens",
-                        mugen_pin_anchor_tokens(
-                            engine_, static_cast<uint32_t>(extra_anchor_tokens.size()), &s0, &s1));
-                }
-                pinned_ = std::move(expected_pinned);
-                recalled_.clear();
-                turn_ = {};
-                active_ring_tokens_.assign(tail_tokens.begin(), tail_tokens.end());
-                uint32_t ev = 0, sh = 0;
-                check_status(
-                    "mugen_step_ring_with_token_texts(fallback)",
-                    mugen_step_ring_with_token_texts(
-                        engine_,
-                        tail_tokens.data(),
-                        tail_piece_lens.data(),
-                        tail_count,
-                        tail_utf8_len > 0 ? tail_utf8.data() : nullptr,
-                        tail_utf8_len,
-                        &ev,
-                        &sh));
-                rebuild_sequence(false);
+                // `mugen_take_restored_ring_tail` already consumed the pending tail from `engine_`.
+                // Stash it here without mutating `engine_` (no pin, no ring step) so the caller's
+                // fallback (`initialize_zone0_prefix` + `restore_session_ring_tail`) replays it once
+                // in the right order without double-pinning or double-stepping (#164).
+                stashed_tail_tokens_ = std::move(tail_tokens);
+                stashed_tail_piece_lens_ = std::move(tail_piece_lens);
+                tail_utf8.resize(tail_utf8_len);
+                stashed_tail_utf8_ = std::move(tail_utf8);
                 return invalidate_and_fail();
             }
         }
@@ -1865,37 +1849,54 @@ public:
         uint64_t tail_logical_start = 0;
         uint32_t tail_count = 0;
         size_t tail_utf8_len = 0;
-        check_status(
-            "mugen_take_restored_ring_tail(peek)",
-            mugen_take_restored_ring_tail(
-                engine_,
-                &tail_logical_start,
-                nullptr,
-                nullptr,
-                0,
-                &tail_count,
-                nullptr,
-                0,
-                &tail_utf8_len));
-        if (tail_count == 0) {
-            return 0;
-        }
+        std::vector<uint32_t> tail_tokens;
+        std::vector<uint32_t> tail_piece_lens;
+        std::vector<char> tail_utf8;
+        if (!stashed_tail_tokens_.empty()) {
+            tail_tokens = std::move(stashed_tail_tokens_);
+            tail_piece_lens = std::move(stashed_tail_piece_lens_);
+            tail_utf8 = std::move(stashed_tail_utf8_);
+            stashed_tail_tokens_.clear();
+            stashed_tail_piece_lens_.clear();
+            stashed_tail_utf8_.clear();
+            tail_count = static_cast<uint32_t>(tail_tokens.size());
+            tail_utf8_len = tail_utf8.size();
+            if (tail_utf8.empty()) {
+                tail_utf8.resize(1);
+            }
+        } else {
+            check_status(
+                "mugen_take_restored_ring_tail(peek)",
+                mugen_take_restored_ring_tail(
+                    engine_,
+                    &tail_logical_start,
+                    nullptr,
+                    nullptr,
+                    0,
+                    &tail_count,
+                    nullptr,
+                    0,
+                    &tail_utf8_len));
+            if (tail_count == 0) {
+                return 0;
+            }
 
-        std::vector<uint32_t> tail_tokens(tail_count);
-        std::vector<uint32_t> tail_piece_lens(tail_count);
-        std::vector<char> tail_utf8(tail_utf8_len > 0 ? tail_utf8_len : 1);
-        check_status(
-            "mugen_take_restored_ring_tail(take)",
-            mugen_take_restored_ring_tail(
-                engine_,
-                &tail_logical_start,
-                tail_tokens.data(),
-                tail_piece_lens.data(),
-                tail_count,
-                &tail_count,
-                tail_utf8_len > 0 ? tail_utf8.data() : nullptr,
-                tail_utf8_len,
-                &tail_utf8_len));
+            tail_tokens.resize(tail_count);
+            tail_piece_lens.resize(tail_count);
+            tail_utf8.resize(tail_utf8_len > 0 ? tail_utf8_len : 1);
+            check_status(
+                "mugen_take_restored_ring_tail(take)",
+                mugen_take_restored_ring_tail(
+                    engine_,
+                    &tail_logical_start,
+                    tail_tokens.data(),
+                    tail_piece_lens.data(),
+                    tail_count,
+                    &tail_count,
+                    tail_utf8_len > 0 ? tail_utf8.data() : nullptr,
+                    tail_utf8_len,
+                    &tail_utf8_len));
+        }
 
         (void)ingest_streaming_tokens_with_pieces(
             tail_tokens.data(),
@@ -2734,10 +2735,14 @@ private:
         const auto start = static_cast<uint32_t>(pinned_.size() + recalled_.size());
         const uint32_t ring_cap = effective_contiguous_ring_cap();
         if (active_ring_tokens_.size() >= ring_cap) {
-            const uint32_t drop = cfg_.evict_batch_pages * cfg_.page_tokens;
-            const size_t next_ring = active_ring_tokens_.size() - drop + count;
-            retain_evicted_turn(start, drop, next_ring);
-            active_ring_tokens_.erase(active_ring_tokens_.begin(), active_ring_tokens_.begin() + drop);
+            const size_t requested_drop =
+                static_cast<size_t>(cfg_.evict_batch_pages) * static_cast<size_t>(cfg_.page_tokens);
+            const size_t drop = std::min<size_t>(active_ring_tokens_.size(), requested_drop);
+            const size_t next_ring = (active_ring_tokens_.size() - drop) + static_cast<size_t>(count);
+            retain_evicted_turn(start, static_cast<uint32_t>(drop), next_ring);
+            active_ring_tokens_.erase(
+                active_ring_tokens_.begin(),
+                active_ring_tokens_.begin() + static_cast<std::ptrdiff_t>(drop));
         } else if (callbacks_.elastic_direct_borrow && !turn_.tokens.empty()) {
             const uint32_t end_now =
                 start + static_cast<uint32_t>(turn_.tokens.size() + active_ring_tokens_.size());
@@ -2815,6 +2820,9 @@ private:
     std::string session_dir_{};
     std::array<uint8_t, 16> weights_hash_{};
     uint64_t vocab_hash_ = 0;
+    std::vector<uint32_t> stashed_tail_tokens_{};
+    std::vector<uint32_t> stashed_tail_piece_lens_{};
+    std::vector<char> stashed_tail_utf8_{};
 };
 
 }  // namespace llamacpp
