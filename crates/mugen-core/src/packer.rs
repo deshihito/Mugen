@@ -573,9 +573,12 @@ impl StreamRepackGate {
             None
         }?;
 
-        if matches!(reason, RepackTriggerReason::ThinkEnd)
-            || self.tokens_since_last_trigger >= self.cooldown_tokens
-        {
+        let min_cooldown = if matches!(reason, RepackTriggerReason::ThinkEnd) {
+            self.cooldown_tokens.min(4)
+        } else {
+            self.cooldown_tokens
+        };
+        if self.tokens_since_last_trigger >= min_cooldown {
             self.tokens_since_last_trigger = 0;
             Some(reason)
         } else {

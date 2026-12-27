@@ -421,8 +421,7 @@ impl DirectKvSnapshotMeta {
             ));
         }
         if self.rope_scaling_mode == 2
-            && (self.yarn_orig_ctx == 0
-                || !(0.0..=1.0).contains(&self.yarn_ext_factor)
+            && (!(self.yarn_ext_factor == -1.0 || (0.0..=1.0).contains(&self.yarn_ext_factor))
                 || self.yarn_attn_factor <= 0.0
                 || self.yarn_beta_slow <= 0.0
                 || self.yarn_beta_fast <= self.yarn_beta_slow)
