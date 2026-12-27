@@ -2233,14 +2233,16 @@ unsafe fn prepare_zone1(
                         && !item.synth_tokens.is_null()
                         && item.n_tokens > 0
                     {
-                        if let Ok(span) =
-                            unsafe { ffi_try_slice(item.synth_tokens, item.n_tokens as usize) }
-                        {
-                            parsed.push(MountCandidate::SynthSpan {
-                                tokens: span.to_vec(),
-                                score: item.score,
-                            });
-                        }
+                        let span = match unsafe {
+                            ffi_try_slice(item.synth_tokens, item.n_tokens as usize)
+                        } {
+                            Ok(s) => s,
+                            Err(_) => return None,
+                        };
+                        parsed.push(MountCandidate::SynthSpan {
+                            tokens: span.to_vec(),
+                            score: item.score,
+                        });
                     }
                 }
                 let max_known = eng.allocator.next_page_id().checked_sub(1);
