@@ -27,8 +27,7 @@ pub const SELECTOR_CHECKPOINT_VERSION: u32 = 1;
 /// Maximum encoded `selector.mgidx` size (1 GiB: covers 1B tokens @ 512 tok/page = ~1.95M pages
 /// at 348 B/page (~680 MiB) plus macro-block & anchor postings overhead).
 pub const MAX_SELECTOR_CHECKPOINT_BYTES: usize = 1024 * 1024 * 1024;
-/// Consistent upper bound on pages fitting within `MAX_SELECTOR_CHECKPOINT_BYTES` (348 B/page).
-pub const MAX_CHECKPOINT_PAGES: usize = 2_621_440;
+pub const MAX_CHECKPOINT_PAGES: usize = 16_777_216;
 pub const MAX_CHECKPOINT_MACRO_BLOCKS: usize = 262_144;
 pub const MAX_CHECKPOINT_ANCHOR_KEYS: usize = 4_194_304;
 pub const SELECTOR_CHECKPOINT_FILENAME: &str = "selector.mgidx";
