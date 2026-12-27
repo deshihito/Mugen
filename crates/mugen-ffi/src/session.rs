@@ -91,6 +91,11 @@ impl WalFrameCache {
         }
     }
 
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.current_bytes = 0;
+    }
+
     #[inline]
     fn record_bytes(rec: &TokenWalRecord) -> usize {
         64 + rec.tokens.len() * 4 + rec.utf8_text.len()
@@ -800,9 +805,20 @@ impl DiskSessionStore {
         }
     }
 
+    fn lock_wal_cache(&self) -> std::sync::MutexGuard<'_, WalFrameCache> {
+        match self.wal_cache.lock() {
+            Ok(g) => g,
+            Err(poisoned) => {
+                let mut g = poisoned.into_inner();
+                g.clear();
+                g
+            }
+        }
+    }
+
     #[must_use]
     pub fn wal_cache_stats(&self) -> (usize, usize, u64, u64) {
-        let guard = self.wal_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.lock_wal_cache();
         (
             guard.len(),
             guard.current_bytes(),
@@ -820,7 +836,7 @@ impl DiskSessionStore {
         let mut results: Vec<Option<TokenWalRecord>> = vec![None; page_ids.len()];
         let mut misses: Vec<(usize, PageId, u64, usize)> = Vec::new();
         {
-            let mut cache = self.wal_cache.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache = self.lock_wal_cache();
             for (i, &pid) in page_ids.iter().enumerate() {
                 if let Some(rec) = cache.get(pid) {
                     results[i] = Some(rec);
@@ -846,7 +862,7 @@ impl DiskSessionStore {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 let (recs, stats) = TokenWal::read_frames_coalesced_from_file(&mut reader, &locs)?;
-                let mut cache = self.wal_cache.lock().unwrap_or_else(|e| e.into_inner());
+                let mut cache = self.lock_wal_cache();
                 cache.disk_reads = cache
                     .disk_reads
                     .saturating_add(stats.io_spans_issued as u64);
