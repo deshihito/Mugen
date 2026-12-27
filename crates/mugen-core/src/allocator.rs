@@ -29,9 +29,6 @@ pub struct Zone1MountPlan {
     pub zone1_used: u32,
     /// Monotonic step tick associated with this mount plan.
     pub step_tick: u64,
-    /// Required Zone 2 physical slot relocation when elastic direct borrowing moves
-    /// `active_zone2_start()` while `ring_used > 0`.
-    pub zone2_relocation: Option<Zone2Relocation>,
 }
 
 /// Metadata describing a single evicted page from the head of Zone 2.
@@ -142,11 +139,7 @@ impl ThreeZoneAllocator {
 
     #[inline]
     pub fn set_elastic_direct_borrow(&mut self, enabled: bool) {
-        // Guard against out-of-bounds physical slot corruption when ring_used > w_ring.
-        if !enabled && self.ring_used > self.w_ring {
-            return;
-        }
-        self.elastic_direct_borrow = enabled;
+        let _ = self.try_set_elastic_direct_borrow(enabled);
     }
 
     #[inline]
@@ -397,12 +390,12 @@ impl ThreeZoneAllocator {
             .map(|(range, _)| range)
     }
 
-    pub fn plan_zone1_mount(
+    pub fn plan_zone1_mount_with_relocation(
         &mut self,
         requested_pages: &[PageId],
         synth_tokens: u32,
         step_tick: u64,
-    ) -> Result<Zone1MountPlan> {
+    ) -> Result<(Zone1MountPlan, Option<Zone2Relocation>)> {
         let mut sorted_pages: Vec<PageId> = requested_pages.to_vec();
         sorted_pages.sort_unstable();
         sorted_pages.dedup();
@@ -496,15 +489,27 @@ impl ThreeZoneAllocator {
                 None
             };
 
-        Ok(Zone1MountPlan {
-            mounted_pages,
-            reused_pages,
-            dma_load_pages,
-            synth_slot_range,
-            zone1_used: total_needed,
-            step_tick,
+        Ok((
+            Zone1MountPlan {
+                mounted_pages,
+                reused_pages,
+                dma_load_pages,
+                synth_slot_range,
+                zone1_used: total_needed,
+                step_tick,
+            },
             zone2_relocation,
-        })
+        ))
+    }
+
+    pub fn plan_zone1_mount(
+        &mut self,
+        requested_pages: &[PageId],
+        synth_tokens: u32,
+        step_tick: u64,
+    ) -> Result<Zone1MountPlan> {
+        self.plan_zone1_mount_with_relocation(requested_pages, synth_tokens, step_tick)
+            .map(|(plan, _)| plan)
     }
 
     pub fn append_ring_tokens(&mut self, n_tokens: u32) -> Result<Vec<Zone2StepAction>> {
@@ -791,9 +796,11 @@ mod tests {
         let _ = alloc
             .reclaim_borrowed_ring_to_capacity(320)
             .expect("reclaim");
-        let plan = alloc.plan_zone1_mount(&[0, 1], 0, 1).expect("mount");
+        let (_plan, zone2_relocation) = alloc
+            .plan_zone1_mount_with_relocation(&[0, 1], 0, 1)
+            .expect("mount");
         assert_eq!(
-            plan.zone2_relocation,
+            zone2_relocation,
             Some(Zone2Relocation {
                 src_start: 16,
                 dst_start: 80,
