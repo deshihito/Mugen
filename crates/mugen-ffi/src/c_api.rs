@@ -2301,7 +2301,7 @@ unsafe fn prepare_zone1(
                             .or_else(|| {
                                 eng.disk_session
                                     .as_ref()
-                                    .and_then(|ds| ds.get_page_tokens_cached(page_id))
+                                    .and_then(|ds| ds.get_page_tokens_cached(page_id).ok())
                                     .filter(|toks| !toks.is_empty())
                                     .map(|toks| MountCandidate::SynthSpan {
                                         tokens: toks.to_vec(),
