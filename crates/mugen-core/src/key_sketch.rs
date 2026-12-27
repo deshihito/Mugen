@@ -183,7 +183,7 @@ pub fn project_vector_64(
     }
 
     if let Some(mc) = mean_center {
-        if mc.len() != vec.len() {
+        if mc.len() < vec.len() {
             return None;
         }
     }
@@ -295,7 +295,7 @@ pub fn compute_dual_pooled_page_sketch(
         }
     }
     if let Some(mc) = mean_center {
-        if mc.len() != dim || mc.iter().any(|v| !v.is_finite()) {
+        if mc.len() < dim || mc.iter().take(dim).any(|v| !v.is_finite()) {
             return None;
         }
     }

@@ -398,25 +398,6 @@ impl WarmColdTierManager {
         self.latest_tick = self.latest_tick.max(tick);
         let clean_score = Self::sanitize_score(importance_score);
 
-        // Reuse existing WarmKv slot without unnecessary victim demotion when not forbidden.
-        if let Some(existing) = self.pages.get_mut(&page_id) {
-            if existing.tier == TierState::WarmKv {
-                if let Some(slot_idx) = existing.slot_idx {
-                    if !forbidden_slots.contains(&slot_idx) {
-                        existing.last_access_tick = tick;
-                        existing.importance_score = clean_score;
-                        let byte_offset = self.slot_byte_offset(slot_idx)?;
-                        return Ok(AllocationOutcome {
-                            slot_idx,
-                            byte_offset,
-                            demoted_page_ids: Vec::new(),
-                            reused_freelist_slot: false,
-                        });
-                    }
-                }
-            }
-        }
-
         let mut demoted_page_ids = Vec::new();
         while (self.warm_count as u64) >= self.max_warm_slots {
             let victim_id = self
